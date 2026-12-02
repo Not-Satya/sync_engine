@@ -40,8 +40,8 @@ type Planner struct {
 	Pull  PullFunc
 }
 
-// Candidate is one live metadata entry whose expected bytes are absent or
-// differ from its content hash on disk.
+// Candidate is one live, non-omitted metadata entry whose expected bytes are
+// absent or differ from its content hash on disk.
 type Candidate struct {
 	Entry index.Entry
 	Path  string // absolute destination under the local folder root
@@ -60,6 +60,10 @@ func (p Planner) Missing(ctx context.Context, folderID, root string) ([]Candidat
 	out := make([]Candidate, 0)
 	for _, entry := range entries {
 		if entry.ContentHash == "" {
+			continue
+		}
+		// Device opted out of keeping this blob locally (ADR 29) — not "missing".
+		if entry.OmitLocal {
 			continue
 		}
 		dest := filepath.Join(root, filepath.FromSlash(entry.Path))

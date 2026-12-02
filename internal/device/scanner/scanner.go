@@ -96,8 +96,9 @@ func (s *Scanner) ScanPaths(ctx context.Context, folderID, root string, relPaths
 }
 
 // ScanFolder does a full reconcile: every file on disk is hashed and compared,
-// and any live index entry whose file has vanished is tombstoned. This is the
-// periodic safety net from ADR 18.
+// and any live non-omitted index entry whose file has vanished is tombstoned.
+// omit_local absences are left alone (ADR 29). This is the periodic safety net
+// from ADR 18.
 func (s *Scanner) ScanFolder(ctx context.Context, folderID, root string) ([]Change, error) {
 	onDisk := make(map[string]struct{})
 	var changes []Change
@@ -131,7 +132,7 @@ func (s *Scanner) ScanFolder(ctx context.Context, folderID, root string) ([]Chan
 		return changes, err
 	}
 
-	// Tombstone live entries whose files are gone.
+	// Tombstone live entries whose files are gone (skip omit_local — ADR 29).
 	entries, err := s.idx.List(ctx, folderID)
 	if err != nil {
 		return changes, err
@@ -184,6 +185,12 @@ func (s *Scanner) applyUpsert(ctx context.Context, folderID, path, abs string) (
 	unchanged := err == nil && !existing.Deleted &&
 		existing.ContentHash == meta.ContentHash && existing.Size == meta.Size
 	if unchanged {
+		// User put the blob back after remove-local-copy: clear omit, no oplog event.
+		if existing.OmitLocal {
+			if err := s.idx.SetOmitLocal(ctx, folderID, path, false); err != nil {
+				return Change{}, false, err
+			}
+		}
 		return Change{}, false, nil
 	}
 
@@ -197,6 +204,7 @@ func (s *Scanner) applyUpsert(ctx context.Context, folderID, path, abs string) (
 		HLCWall:     wall,
 		HLCCounter:  counter,
 		Deleted:     false,
+		OmitLocal:   false, // recreating/changing bytes ends the local omit (ADR 29)
 		DeviceID:    s.deviceID,
 	}
 	if err := s.idx.Upsert(ctx, entry); err != nil {
@@ -224,6 +232,10 @@ func (s *Scanner) applyDelete(ctx context.Context, folderID, path string) (Chang
 	}
 	if existing.Deleted {
 		return Change{}, false, nil // already a tombstone
+	}
+	// omit_local means "I chose not to store the blob" — not a sync delete (ADR 29).
+	if existing.OmitLocal {
+		return Change{}, false, nil
 	}
 
 	wall, counter := s.clock.Now()

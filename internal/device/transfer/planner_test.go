@@ -68,6 +68,42 @@ func TestPlannerMissingSkipsMatchingLocalFile(t *testing.T) {
 	}
 }
 
+func TestPlannerMissingSkipsOmitLocal(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store := openPlannerIndex(t)
+
+	present := []byte("on disk")
+	omitted := []byte("intentionally gone")
+	if err := os.WriteFile(filepath.Join(root, "present.txt"), present, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string][]byte{
+		"present.txt": present,
+		"big.mov":     omitted,
+		"need.txt":    []byte("actually missing"),
+	} {
+		if err := store.Upsert(ctx, index.Entry{
+			FolderID: "fld_1", Path: path, Size: int64(len(data)), ContentHash: hashOf(data),
+			HLCWall: 1, DeviceID: "dev_peer",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetOmitLocal(ctx, "fld_1", "big.mov", true); err != nil {
+		t.Fatal(err)
+	}
+
+	planner := Planner{Index: store}
+	candidates, err := planner.Missing(ctx, "fld_1", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].Entry.Path != "need.txt" {
+		t.Fatalf("want only need.txt missing, got %+v", candidates)
+	}
+}
+
 func TestPlannerFetchFallsBackToNextPeer(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

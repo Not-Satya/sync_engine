@@ -139,6 +139,114 @@ func TestScanFolderReconcilesTree(t *testing.T) {
 	}
 }
 
+func TestScanPathsOmitLocalDoesNotTombstone(t *testing.T) {
+	ctx := context.Background()
+	sc, idx, root := newScanner(t)
+
+	write(t, root, "movie.mp4", "big")
+	if _, err := sc.ScanPaths(ctx, "fld_1", root, []string{"movie.mp4"}); err != nil {
+		t.Fatalf("scan create: %v", err)
+	}
+	if err := idx.SetOmitLocal(ctx, "fld_1", "movie.mp4", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "movie.mp4")); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := sc.ScanPaths(ctx, "fld_1", root, []string{"movie.mp4"})
+	if err != nil {
+		t.Fatalf("scan omitted absence: %v", err)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("omit absence must not emit delete, got %+v", changes)
+	}
+	entry, err := idx.Get(ctx, "fld_1", "movie.mp4")
+	if err != nil || entry.Deleted || !entry.OmitLocal {
+		t.Fatalf("want live omitted entry: %+v %v", entry, err)
+	}
+	n, err := idx.OutboxCount(ctx, "fld_1")
+	if err != nil || n != 1 {
+		t.Fatalf("outbox should still be only the create upsert, n=%d err=%v", n, err)
+	}
+}
+
+func TestScanFolderOmitLocalSkipsMissing(t *testing.T) {
+	ctx := context.Background()
+	sc, idx, root := newScanner(t)
+
+	write(t, root, "keep.txt", "1")
+	write(t, root, "omit.bin", "2")
+	if _, err := sc.ScanFolder(ctx, "fld_1", root); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if err := idx.SetOmitLocal(ctx, "fld_1", "omit.bin", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "omit.bin")); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := sc.ScanFolder(ctx, "fld_1", root)
+	if err != nil {
+		t.Fatalf("rescan: %v", err)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("expected no changes for omitted missing file, got %+v", changes)
+	}
+	entry, err := idx.Get(ctx, "fld_1", "omit.bin")
+	if err != nil || entry.Deleted || !entry.OmitLocal {
+		t.Fatalf("omit.bin should stay live omitted: %+v %v", entry, err)
+	}
+}
+
+func TestScanPathsRecreateClearsOmit(t *testing.T) {
+	ctx := context.Background()
+	sc, idx, root := newScanner(t)
+
+	write(t, root, "doc.txt", "same")
+	if _, err := sc.ScanPaths(ctx, "fld_1", root, []string{"doc.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.SetOmitLocal(ctx, "fld_1", "doc.txt", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "doc.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same bytes back on disk: clear omit, no new outbox event.
+	write(t, root, "doc.txt", "same")
+	changes, err := sc.ScanPaths(ctx, "fld_1", root, []string{"doc.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("same-hash recreate should not enqueue, got %+v", changes)
+	}
+	entry, err := idx.Get(ctx, "fld_1", "doc.txt")
+	if err != nil || entry.OmitLocal || entry.Deleted {
+		t.Fatalf("omit should clear on recreate: %+v %v", entry, err)
+	}
+
+	// Omit again, then different bytes: upsert + clear omit.
+	if err := idx.SetOmitLocal(ctx, "fld_1", "doc.txt", true); err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "doc.txt", "changed")
+	changes, err = sc.ScanPaths(ctx, "fld_1", root, []string{"doc.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 1 || changes[0].Op != model.MetaOpUpsert {
+		t.Fatalf("expected upsert for new bytes, got %+v", changes)
+	}
+	entry, err = idx.Get(ctx, "fld_1", "doc.txt")
+	if err != nil || entry.OmitLocal {
+		t.Fatalf("omit should clear on new hash: %+v %v", entry, err)
+	}
+}
+
 func TestHashFileStable(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "f.bin")

@@ -77,7 +77,7 @@
 | P6.0 | ADRs (semantics, disk apply, omit flag, CLI) | Done |
 | P6.1 | Apply remote tombstones: unlink local files on disk | Done |
 | P6.2 | Index `omit_local` + remove-local-copy API | Done |
-| P6.3 | Scanner + fetch planner respect omit | Pending |
+| P6.3 | Scanner + fetch planner respect omit | Done |
 | P6.4 | CLI `files remove-local` / `materialize` + status `omitted=N` | Pending |
 | P6.5 | Wire into run loop + tests; Phase 6 complete | Pending |
 
